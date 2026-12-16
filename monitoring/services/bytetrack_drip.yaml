@@ -1,0 +1,10 @@
+# ByteTrack settings for DripSense (copied from Ultralytics bytetrack.yaml defaults, AGPL-3.0).
+# Kept at defaults on purpose: the drop counter was tuned on output produced with these values,
+# and re-association jumps caused by track_buffer are rejected inside the counter (max_gap_frames).
+tracker_type: bytetrack
+track_high_thresh: 0.25
+track_low_thresh: 0.1
+new_track_thresh: 0.25
+track_buffer: 30
+match_thresh: 0.8
+fuse_score: True
