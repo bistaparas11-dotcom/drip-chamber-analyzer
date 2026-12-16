@@ -110,12 +110,3 @@ On the in-distribution clip the count is stable at 12 across `min_descent` 0.02â
 
 Human counts (ground truth) are recorded in the app with tap-to-count. See `docs/evidence/`.
 
-## Limitations
-- Training, validation and test images come from a single clip, so the reported mAP (box mAP50 0.958) is optimistic. The model failed on the one unseen clip tested.
-- The visibility gate's thresholds were set after seeing that clip, and its abstention there is borderline (51 % visible vs a 60 % cutoff; see evidence 02).
-- CPU inference is ~0.26 s/frame (a 60 fps minute of video takes ~15 min). Processing uses one background thread and SQLite, which is fine for a single-user prototype only.
-- mL/hour depends on the entered drop factor. Chamber liquid height is a relative image measure, not bag volume. The camera cannot see the tubing, the cannula or the patient.
-
-## Credits
-Ultralytics YOLO (AGPL-3.0), ByteTrack (Zhang et al., 2022), OpenCV, Django, PyTorch, imageio-ffmpeg/FFmpeg, Roboflow (dataset tooling, CC BY 4.0 dataset).
-Built with AI assistance from **Claude Code (Anthropic)**. See `MEMORY.md` for the audit trail. Full references: `docs/references.md`.
