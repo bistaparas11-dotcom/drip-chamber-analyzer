@@ -1,112 +1,162 @@
-# DripSense: an honest machine eye for the IV drip chamber
+# DripSense
 
-A full-stack computer-vision prototype (FGCT6020 · AI & Creativity, CV submission).
-Upload a recorded video of an IV drip chamber. A custom **YOLO26s-seg** model and **ByteTrack** find the chamber, the liquid level and each falling drop.
-The app counts every drop **once**, estimates the drip rate and infusion rate, and turns the stream into a **rhythm you can hear and see**.
-Whenever the camera cannot see the chamber clearly, it **abstains** instead of guessing. A person can tap along to give a human count that the AI is measured against.
+DripSense is a web app that watches a **recorded video** of an IV drip chamber. It finds the chamber, the liquid level and each falling drop, counts every drop once, and turns the drip into a **rhythm you can see and hear**. When it cannot see clearly, it **refuses to give a number** instead of guessing.
 
-> **Research prototype, not a medical device.** All outputs are video-derived estimates for review by qualified staff. It never controls an infusion.
 
-**Research question:** *How can a computer-vision system that watches an IV drip chamber show what it sees, and what it cannot see, so that the human carer stays the authority?*
+*How can a computer-vision system that watches an IV drip chamber show what it sees, and what it cannot see, so that the human carer stays the authority?*
 
-## Features
-| Feature | Where |
-|---|---|
-| Drag-and-drop upload with validation (type, size, readable by OpenCV) | `/` |
-| Background processing with live progress | `/sessions/<id>/` |
-| Annotated H.264 video: boxes, liquid-level mask outline, track IDs (counted drops in green), HUD with count, rate and visibility | dashboard |
-| Motion-based drop counting (one count per physical drop) | `monitoring/services/drop_counter.py` |
-| Drip rate (median interval and count/time), min/max, intervals, variation | `drip_rate.py` |
-| Estimated mL/hour from a **user-entered** drop factor | `infusion_rate.py` |
-| Relative chamber liquid height from the segmentation mask (smoothed) | `liquid_level.py` |
-| Per-frame visibility score and abstention gate | `visibility.py` |
-| Flow observations and alerts: below/above range, no-flow (only when visible), unverified gap, irregular timing, low visibility | `anomaly_detector.py` |
-| **Sonification**: each confirmed drop plays a tone synced to the video. Pitch encodes regularity. Silence during low visibility | `static/js/dashboard.js` |
-| **Rhythm strip**: AI drops, human taps and visibility on one timeline | `static/js/charts.js` |
-| **Tap-to-count**: slowed replay, human taps stored as ground truth, AI-vs-human count error and time matching | dashboard |
-| CSV downloads (events, measurements, alerts) and a printable session report | dashboard |
+![Dashboard with the annotated video, 12 confirmed drops, drip rate and alerts](docs/screenshots/dashboard.png)
 
-## Architecture
+## Contents
+- [What you need](#what-you-need)
+- [Install and run](#install-and-run)
+- [How to use the app](#how-to-use-the-app)
+- [Check your install works](#check-your-install-works)
+- [Settings](#settings)
+- [Troubleshooting](#troubleshooting)
+- [How it works](#how-it-works)
+- [Results and limitations](#results-and-limitations)
+- [API](#api)
+- [Credits and licences](#credits-and-licences)
+
+## What you need
+- **Python 3.14** (tested with 3.14 on Windows 11)
+- **Git**, to download the project
+- An internet connection for the first install (PyTorch is a large download)
+- No GPU, database server or separate FFmpeg install
+
+The trained model is included at `yolo-model/Dropmodel-2/weights/Droplets1best.pt`.
+
+## Install and run
+
+### Windows (PowerShell)
+```powershell
+git clone <repository-url>
+cd drip-chamber-analyzer
+py -3.14 -m venv venv
+venv\Scripts\activate
+python -m pip install -r requirements.txt
+python manage.py migrate
+python manage.py runserver --noreload
 ```
-Browser (plain HTML/CSS/JS) ──fetch/XHR──▶ Django views (JSON API) ──▶ SQLite (sessions, events, measurements, alerts)
-                                                 │
-                                                 └─ thread ─▶ video_processor.process_video()
-                                                              1. YOLO26s-seg + ByteTrack (every frame)   [AI]
-                                                              2. DropCounter → drip_rate → infusion_rate
-                                                                 → liquid_level → anomaly_detector        [pure Python, unit tested]
-                                                              3. annotated.mp4 via OpenCV + ffmpeg (libx264)
-```
-The analysis services are pure Python (no torch), so they are unit-tested and can be re-run offline on the saved `detections.json`.
 
-## Setup
+Then open **http://127.0.0.1:8000/** in your browser. Press `Ctrl+C` in the terminal to stop.
+
+Keep `--noreload`. Without it, a code change restarts the server in the middle of an analysis and stops the job.
+
+Next time, you only need to activate the environment and run the last command.
+
+## How to use the app
+
+1. **Upload a video.** Drag it onto the page (`.mp4`, `.mov`, `.avi`, `.mkv`, `.m4v` or `.webm`, up to 200 MB). A sample is in `media/inp/droplets.mp4`.
+2. **Enter the settings.**
+
+   | Field | What to enter |
+   |---|---|
+   | Drop factor (drops/mL) | The number on the infusion-set packaging. Leave as "Unknown" to skip mL/hour |
+   | Target rate (drops/min) | Optional. You get an alert if the drip is outside it |
+   | Tolerance (%) | How far from the target is still acceptable |
+   | Flag "no drops" after (s) | How long without a drop before an alert |
+
+3. **Wait.** It runs on the CPU, at roughly a quarter to half a second per video frame. A 3-second clip at 60 frames per second takes one to two minutes; a 1-minute clip can take 15 minutes or more. Start with short clips.
+4. **Read the dashboard.** Play the video to see the AI's markings and hear a tone for each drop. Check the drop count, drip rate, visibility score and alerts.
+5. **Check the AI yourself.** Press **Start counting**, then tap the button (or `Space`) each time a drop falls. The app compares your count with its own.
+6. **Save the results.** Download the CSV files or open the printable session report.
+
+
+## Check your install works
+Run the sample clip from the command line. No web server or database is needed:
 ```bash
-# from F:\ai-applications\drip-chamber-analyzer, using the venv one level up (Python 3.14)
-..\venv\Scripts\python -m pip install -r requirements.txt
-copy .env.example .env            # then edit DJANGO_SECRET_KEY
-..\venv\Scripts\python manage.py migrate
-..\venv\Scripts\python manage.py runserver 127.0.0.1:8765 --noreload
+python manage.py analyze_video media/inp/droplets.mp4 --drop-factor 20 --target 200
 ```
-Open http://127.0.0.1:8765/. (Port 8000 was already taken by another local server during development.)
-`--noreload` matters: an auto-reload mid-job kills the background worker thread. If that happens, the dashboard offers "restart analysis" once progress stalls.
+It prints a JSON summary with **12 drops** at about **225 drops per minute**, and writes the annotated video to `media/cli/droplets/`.
 
-CLI pipeline, no web UI or database:
+Run the tests:
 ```bash
-..\venv\Scripts\python manage.py analyze_video media/inp/droplets.mp4 --drop-factor 20 --target 200
-```
-Tests:
-```bash
-..\venv\Scripts\python manage.py test monitoring
+python manage.py test monitoring
 ```
 
-### Environment variables (`.env`)
+## Settings
+The app runs without any configuration. To change something, copy the example file and edit it:
+```powershell
+copy .env.example .env      # macOS/Linux: cp .env.example .env
+```
+
 | Variable | Default | Purpose |
 |---|---|---|
-| `DJANGO_SECRET_KEY` | dev key | Django secret |
-| `DJANGO_DEBUG` | `1` | debug mode |
-| `DJANGO_ALLOWED_HOSTS` | `127.0.0.1,localhost` | hosts |
-| `DRIP_MODEL_PATH` | `yolo-model/Dropmodel-2/weights/Droplets1best.pt` | YOLO weights |
-| `DRIP_DETECTION_CONF` | `0.20` | detection confidence threshold |
-| `DRIP_MAX_UPLOAD_MB` | `200` | upload limit |
+| `DJANGO_SECRET_KEY` | development key | Django secret |
+| `DJANGO_DEBUG` | `1` | Debug mode |
+| `DJANGO_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Allowed host names |
+| `DRIP_MODEL_PATH` | `yolo-model/Dropmodel-2/weights/Droplets1best.pt` | Model weights |
+| `DRIP_DETECTION_CONF` | `0.20` | Detection confidence threshold |
+| `DRIP_MAX_UPLOAD_MB` | `200` | Upload size limit |
+
+This is a single-user app for your own computer. It has **no login**, so do not put it on the internet or a shared network.
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| PowerShell will not run `activate` | Run `Set-ExecutionPolicy -Scope Process RemoteSigned`, then activate again |
+| `pip install` cannot find a package version | Check `python --version` shows 3.14 |
+| "That port is already in use" | Run `python manage.py runserver 127.0.0.1:8765 --noreload` and open that port |
+| Analysis fails mentioning the model or `.pt` file | Check the weights file exists at the path above |
+| Progress has stopped moving | The server probably restarted. Open the session and choose to restart the analysis |
+| Linux: error mentioning `libGL` | Install your system's OpenGL library (for example `libgl1`) |
+
+## How it works
+
+```
+Browser (plain HTML/CSS/JS) ──▶ Django JSON API ──▶ SQLite (sessions, events, measurements, alerts)
+                                      │
+                                      └─ background thread
+                                         1. YOLO26s-seg + ByteTrack on every frame      (AI)
+                                         2. count drops → rate → liquid level → alerts  (plain Python)
+                                         3. write the annotated video
+```
+
+| Part | Where |
+|---|---|
+| Drop counting | `monitoring/services/drop_counter.py` |
+| Drip rate and mL/hour | `monitoring/services/drip_rate.py`, `infusion_rate.py` |
+| Chamber liquid height | `monitoring/services/liquid_level.py` |
+| Visibility score and refusal to measure | `monitoring/services/visibility.py` |
+| Alerts | `monitoring/services/anomaly_detector.py` |
+| Video processing | `monitoring/services/video_processor.py` |
+| Sound and timeline | `static/js/dashboard.js`, `static/js/charts.js` |
+| Tests | `monitoring/tests/` |
+
+
+## Results and limitations
+
+| Video | Chamber visible | Result |
+|---|---|---|
+| Sample clip (60 fps, 3.4 s; appears to be the training video) | 100 % | 12 drops, 225 per minute |
+| A second clip the model had not seen (not included) | 51 % | No measurement given |
+| Heavily blurred copy of the sample clip | 0 % | No measurement given |
+
+- All training, validation and test images come from one clip, so the reported score (box mAP50 0.958) is too optimistic. The model failed on the one new clip tried.
+- The 60 % visibility cut-off was chosen after seeing that clip, and its 51 % result is close to it.
+- Accuracy against a human count has not been established.
+- mL/hour is only as good as the drop factor you enter and the drop count.
+- Chamber liquid height is a relative image measure, not the fluid left in the bag.
+- The camera cannot see the tubing, the cannula or the patient.
 
 ## API
+
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | `/` | Upload page |
-| GET | `/sessions/<id>/` | Processing view / dashboard |
-| GET | `/sessions/<id>/report/` | Printable session report |
-| GET, POST | `/api/sessions/` | List sessions / upload a video (multipart: `video`, `drop_factor`, `target_dpm`, `tolerance_pct`, `no_flow_s`, `session_name`) and start processing |
+| GET | `/sessions/<id>/` | Progress and dashboard |
+| GET | `/sessions/<id>/report/` | Printable report |
+| GET, POST | `/api/sessions/` | List sessions, or upload a video (`video`, `drop_factor`, `target_dpm`, `tolerance_pct`, `no_flow_s`, `session_name`) |
 | GET | `/api/sessions/<id>/` | Session details |
-| POST | `/api/sessions/<id>/process/` | (Re)start processing |
+| POST | `/api/sessions/<id>/process/` | Start the analysis again |
 | GET | `/api/sessions/<id>/progress/` | Status, progress, stage, error |
-| GET | `/api/sessions/<id>/results/` | Summary, measurement time series |
+| GET | `/api/sessions/<id>/results/` | Summary and time series |
 | GET | `/api/sessions/<id>/events/` | Drop events |
 | GET | `/api/sessions/<id>/alerts/` | Alerts |
 | POST | `/api/sessions/<id>/alerts/<aid>/ack/` | Acknowledge an alert |
-| POST | `/api/sessions/<id>/human-count/` | JSON `{tap_times: [s...], playback_rate}`: human ground truth |
+| POST | `/api/sessions/<id>/human-count/` | Save a human count: `{tap_times: [...], playback_rate}` |
 | GET | `/api/sessions/<id>/csv/<events\|measurements\|alerts>/` | CSV export |
-| GET | `/api/sessions/<id>/video/<annotated\|original>/` | Video with HTTP Range support (seeking) |
-
-All POSTs need the `X-CSRFToken` header.
-
-## AI models and data
-- **Model:** custom YOLO26s instance-segmentation model (`yolo26s-seg.pt` fine-tuned 30 epochs, imgsz 640, Google Colab). Ultralytics 8.4.227. Classes: `IV bottle`, `Liquid Chamber`, `Liquid Level`, `droplets`. Training record: `yolo-model/Dropmodel-2/`.
-- **Tracker:** ByteTrack (Ultralytics implementation, default parameters: `monitoring/services/bytetrack_drip.yaml`).
-- **Dataset:** Roboflow Universe `colab-use_/droplets-skayy` v1, CC BY 4.0. 158 images, ×3 augmentation, all from a single source clip.
-
-## How counting works (and why not a counting line)
-Phase 1 tracking showed long-lived *static* droplet tracks (the hanging drop at the tip, reflections) jittering in exactly the band where a horizontal counting line would sit. ByteTrack also re-attached lost IDs far below the chamber about 17 frames later.
-A line-crossing counter would over-count, so a track is counted **once** when, in chamber-normalised coordinates (which cancel camera shake):
-- it descends at least **2.2 %** of the chamber height within **0.25 s**;
-- with at least **3** downward steps.
-
-An update after a gap of more than 3 frames is rejected as a re-association jump. Events closer than 0.08 s are merged.
-On the in-distribution clip the count is stable at 12 across `min_descent` 0.02–0.025 and `min_down_steps` 2–5 (`docs/evidence/02_*`).
-
-## Results so far
-| Clip | Visibility | AI drops | Rate | Outcome |
-|---|---|---|---|---|
-| `droplets.mp4` (60 fps, 3.4 s; appears to be the training source: matching clip ID, resolution and fps) | 100 % | 12 | 225 drops/min (median interval 0.267 s, CV 0.07) | measured |
-| `droplets-2.mp4` (30 fps, 6.8 s, unseen footage) | 51 % | – | – | **abstained**: insufficient visual confidence |
-
-Human counts (ground truth) are recorded in the app with tap-to-count. See `docs/evidence/`.
-
+| GET | `/api/sessions/<id>/video/<annotated\|original>/` | Video, with seeking |
