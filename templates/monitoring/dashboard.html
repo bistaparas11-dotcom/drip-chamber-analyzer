@@ -1,0 +1,124 @@
+{% extends "monitoring/base.html" %}
+{% load static %}
+{% block title %}DripSense · session {{ session.pk }}{% endblock %}
+{% block content %}
+<div id="app" data-session="{{ session.pk }}">
+  <div class="session-head">
+    <div>
+      <h1>{{ session.session_name|default:session.original_filename }}</h1>
+      <p class="muted">Session #{{ session.pk }} · {{ session.original_filename }} · uploaded {{ session.created_at|date:"d M Y H:i" }}</p>
+    </div>
+    <span id="status-pill" class="pill pill-{{ session.status }}">{{ session.status }}</span>
+  </div>
+
+  <!-- Processing view -->
+  <section id="processing" class="card" hidden>
+    <h2>Analysing video…</h2>
+    <p class="muted">Running YOLO and ByteTrack on every frame (on CPU this takes about 0.3 s per frame), then rendering the annotated video.</p>
+    <div class="progress big"><div class="bar"></div><span class="progress-label"></span></div>
+    <p id="failed-msg" class="error" hidden></p>
+    <button id="reprocess-btn" class="btn" hidden>Try again</button>
+  </section>
+
+  <!-- Results -->
+  <section id="results" hidden>
+    <div class="observation-banner" id="observation">
+      <span class="obs-label"></span>
+      <span class="obs-sub"></span>
+    </div>
+
+    <div class="grid-main">
+      <div class="card video-card">
+        <div class="video-wrap">
+          <video id="video" playsinline muted preload="auto"></video>
+          <div id="fog" class="fog" hidden><span>AI can't see the chamber clearly: no sound, no counting</span></div>
+          <div id="pulse" class="pulse"></div>
+        </div>
+        <div class="video-controls">
+          <button id="play-btn" class="btn btn-primary">Play</button>
+          <label class="inline">Speed
+            <select id="speed">
+              <option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option>
+            </select>
+          </label>
+          <label class="inline"><input type="checkbox" id="sound-toggle" checked> Drip sound</label>
+          <label class="inline">View
+            <select id="source-select"><option value="annotated">AI view (annotated)</option><option value="original">Original</option></select>
+          </label>
+        </div>
+
+        <div class="rhythm">
+          <div class="rhythm-head">
+            <h3>Rhythm strip</h3>
+            <span class="legend"><i class="lg lg-ai"></i>AI drop <i class="lg lg-human"></i>your tap <i class="lg lg-vis"></i>AI visibility</span>
+          </div>
+          <canvas id="rhythm" height="120" aria-label="Timeline of confirmed drops, human taps and visibility"></canvas>
+        </div>
+
+        <div class="tap-panel">
+          <h3>Count it yourself</h3>
+          <p class="muted small">The AI's count needs a human reference. Press <em>Start counting</em>. The video replays slowly from the start.
+          Tap the button or press <kbd>Space</kbd> each time a drop falls. Your count is saved as ground truth and compared with the AI below.</p>
+          <div class="tap-row">
+            <label class="inline">Speed for counting
+              <select id="tap-speed"><option value="0.25" selected>0.25×</option><option value="0.5">0.5×</option><option value="1">1×</option></select>
+            </label>
+            <button id="tap-start" class="btn">Start counting</button>
+            <button id="tap-btn" class="btn btn-tap" disabled>TAP · <span id="tap-count">0</span></button>
+            <button id="tap-cancel" class="btn btn-ghost" hidden>Cancel</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="side">
+        <div class="stats">
+          <div class="stat"><span class="stat-label">Confirmed drops</span><span class="stat-value" id="s-total">–</span><span class="stat-sub" id="s-live">live: –</span></div>
+          <div class="stat"><span class="stat-label">Drip rate</span><span class="stat-value" id="s-rate">–</span><span class="stat-sub" id="s-rate-sub">drops/min (median interval)</span></div>
+          <div class="stat"><span class="stat-label">Est. infusion rate</span><span class="stat-value" id="s-ml">–</span><span class="stat-sub" id="s-ml-sub">mL/hour</span></div>
+          <div class="stat"><span class="stat-label">Time between drops</span><span class="stat-value" id="s-interval">–</span><span class="stat-sub" id="s-interval-sub">seconds (mean)</span></div>
+          <div class="stat"><span class="stat-label">Chamber liquid height</span><span class="stat-value" id="s-liquid">–</span><span class="stat-sub">relative, not volume</span></div>
+          <div class="stat"><span class="stat-label">AI visibility</span><span class="stat-value" id="s-vis">–</span><span class="stat-sub" id="s-vis-sub">frames with chamber clearly seen</span></div>
+        </div>
+
+        <div class="card">
+          <h3>AI vs human count</h3>
+          <div id="eval" class="eval muted">No human count yet. Use "Count it yourself".</div>
+        </div>
+
+        <div class="card">
+          <h3>Alerts for review</h3>
+          <ul id="alerts" class="alerts"></ul>
+        </div>
+
+        <div class="card downloads">
+          <h3>Downloads</h3>
+          <a id="dl-events" class="btn btn-ghost">Drop events CSV</a>
+          <a id="dl-meas" class="btn btn-ghost">Measurements CSV</a>
+          <a id="dl-alerts" class="btn btn-ghost">Alerts CSV</a>
+          <a id="dl-report" class="btn btn-ghost" target="_blank">Session report</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-charts">
+      <div class="card"><h3>Rolling drip rate (drops/min)</h3><canvas id="chart-rate" height="220"></canvas></div>
+      <div class="card"><h3>Interval between consecutive drops (s)</h3><canvas id="chart-intervals" height="220"></canvas></div>
+      <div class="card"><h3>Chamber liquid height and AI visibility</h3><canvas id="chart-liquid" height="220"></canvas></div>
+    </div>
+
+    <details class="card limits">
+      <summary><h3>What this AI cannot see</h3></summary>
+      <ul>
+        <li>The model was trained on frames from <strong>a single positioned video</strong> On new setup it can fail. When it does, the visibility gate makes it abstain.</li>
+        <li>When a camera is setup on a specific position, It doesnt change so it was done in this way</li>
+        <li>A missed drop can be caused by reflections, blur or focus, not only by stopped flow. "No drops" is only reported while the chamber is clearly visible.</li>
+        <li>mL/hour is only as correct as the drop factor you entered and the drop count.</li>
+        <li>Chamber liquid height is a relative image measure. It is <strong>not</strong> the fluid left in the bag.</li>
+        <li>The camera cannot see the tubing, the cannula or the patient. Blockages and infiltration are invisible to it.</li>
+      </ul>
+      <!-- <p class="muted small" id="diag"></p> -->
+    </details>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{% static 'js/charts.js' %}"></script><script src="{% static 'js/dashboard.js' %}"></script>{% endblock %}

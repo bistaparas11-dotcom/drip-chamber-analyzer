@@ -1,0 +1,92 @@
+{% extends "monitoring/base.html" %}
+{% load static %}
+{% block title %}DripSense · new session{% endblock %}
+{% block content %}
+<section class="hero">
+  <h1>Listen to the drip.</h1>
+  <p class="lead">
+    Upload a recorded video of an IV drip chamber. A YOLO vision model finds the chamber, the liquid level and each falling drop.
+    It counts every drop once and turns the stream into numbers, a rhythm you can hear, and alerts for a person to review.
+    When the camera can't see well, the app says so and does not guess.
+  </p>
+</section>
+
+<form id="upload-form" class="card upload-card" novalidate>
+  <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop a video here or press Enter to choose a file">
+    <input id="file-input" type="file" accept="video/*" hidden>
+    <div class="dz-idle">
+      <div class="dz-icon" aria-hidden="true"></div>
+      <p><strong>Drag a drip-chamber video here</strong></p>
+      <p class="muted">or <span class="link">choose a file</span> · {{ extensions }} · max {{ max_mb }} MB</p>
+    </div>
+    <div class="dz-file" hidden>
+      <p><strong id="file-name"></strong> <span id="file-size" class="muted"></span></p>
+      <button type="button" id="file-remove" class="btn btn-ghost">Remove / replace</button>
+    </div>
+  </div>
+
+  <div class="form-grid">
+    <label>Session name <span class="muted">(optional)</span>
+      <input type="text" name="session_name" maxlength="120" placeholder="e.g. Bed 4 · saline test">
+    </label>
+    <label>Drop factor of the infusion set (drops/mL)
+      <select name="drop_factor_select" id="drop-factor-select">
+        <option value="">Unknown: don't estimate mL/hour</option>
+        {% for f in drop_factors %}<option value="{{ f }}">{{ f }} drops/mL</option>{% endfor %}
+        <option value="custom">Other…</option>
+      </select>
+      <input type="number" id="drop-factor-custom" min="1" max="100" step="0.1" placeholder="drops/mL" hidden>
+      <small class="muted">Read this from the infusion-set packaging. The app never assumes it.</small>
+    </label>
+    <label>Target rate (drops/min) <span class="muted">(optional)</span>
+      <input type="number" name="target_dpm" min="1" max="1000" step="0.1" placeholder="e.g. 32">
+    </label>
+    <label>Tolerance (%)
+      <input type="number" name="tolerance_pct" min="0" max="100" step="1" value="10">
+    </label>
+    <label>Flag "no drops" after (s)
+      <input type="number" name="no_flow_s" min="1" max="600" step="0.5" value="5">
+    </label>
+  </div>
+
+  <p id="form-error" class="error" role="alert" hidden></p>
+
+  <div class="actions">
+    <button type="submit" id="submit-btn" class="btn btn-primary" disabled>Upload and analyse</button>
+    <div id="upload-progress" class="progress" hidden><div class="bar"></div><span class="progress-label"></span></div>
+  </div>
+</form>
+
+{% if recent %}
+<section class="card">
+  <h2>Recent sessions</h2>
+  <table class="table">
+    <thead><tr><th>#</th><th>Name / file</th><th>Status</th><th>AI drops</th><th>Human count</th><th>Created</th></tr></thead>
+    <tbody>
+    {% for s in recent %}
+      <tr>
+        <td><a href="{% url 'dashboard' s.pk %}">{{ s.pk }}</a></td>
+        <td><a href="{% url 'dashboard' s.pk %}">{{ s.session_name|default:s.original_filename }}</a></td>
+        <td><span class="pill pill-{{ s.status }}">{{ s.status }}</span></td>
+        <td>{{ s.summary.rate.total_drops|default_if_none:"–" }}</td>
+        <td>{{ s.human_count|default_if_none:"–" }}</td>
+        <td class="muted">{{ s.created_at|date:"d M H:i" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+<section class="card how">
+  <h2>How it sees</h2>
+  <ol class="steps">
+    <li><strong>Detect.</strong> A YOLO26s segmentation model (fine-tuned on annotated drip-chamber frames) finds the IV bottle, chamber, liquid level and droplets in every frame.</li>
+    <li><strong>Track.</strong> ByteTrack links droplet detections across frames.</li>
+    <li><strong>Count once.</strong> A drop counts when its track moves steadily downward relative to the chamber. Hanging drops and reflections that only jitter are ignored.</li>
+    <li><strong>Doubt.</strong> Every frame gets a visibility score. If the chamber isn't seen clearly, measurements pause and the app abstains.</li>
+    <li><strong>Listen.</strong> Each confirmed drop becomes a tone. A steady drip sounds steady, and an irregular one sounds irregular.</li>
+  </ol>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{% static 'js/upload.js' %}"></script>{% endblock %}

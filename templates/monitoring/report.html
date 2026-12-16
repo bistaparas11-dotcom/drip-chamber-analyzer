@@ -1,0 +1,56 @@
+{% extends "monitoring/base.html" %}
+{% block title %}DripSense report · session {{ session.pk }}{% endblock %}
+{% block content %}
+<article class="card report">
+  <div class="session-head">
+    <h1>Session report #{{ session.pk }}</h1>
+    <button class="btn btn-ghost no-print" onclick="window.print()">Print / save PDF</button>
+  </div>
+  <p class="muted">{{ session.session_name|default:session.original_filename }} · file {{ session.original_filename }} ·
+    analysed {{ session.completed_at|date:"d M Y H:i" }}</p>
+
+  <h2>Flow observation</h2>
+  <p class="observation-banner obs-{{ s.flow.observation }}"><span class="obs-label">{{ s.flow.label }}</span></p>
+
+  <h2>Measurements</h2>
+  <table class="table">
+    <tr><th>Video</th><td>{{ s.video.width }}×{{ s.video.height }}, {{ s.video.fps|floatformat:2 }} fps, {{ s.video.frames_processed }} frames ({{ session.duration_s|floatformat:2 }} s)</td></tr>
+    <tr><th>AI visibility</th><td>{% widthratio s.visibility.visible_fraction 1 100 %}% of frames with chamber clearly seen (mean chamber confidence {{ s.visibility.mean_score }})</td></tr>
+    {% if s.flow.observation == "insufficient_visibility" %}
+    <tr><th>Confirmed drops</th><td>Not reported: insufficient visual confidence</td></tr>
+    {% else %}
+    <tr><th>Confirmed drops</th><td>{{ s.rate.total_drops }}</td></tr>
+    <tr><th>Drip rate (median interval)</th><td>{{ s.flow.rate_dpm|default_if_none:"too few drops" }} drops/min</td></tr>
+    <tr><th>Drip rate (count / duration)</th><td>{{ s.rate.count_rate_dpm }} drops/min</td></tr>
+    <tr><th>Min / max rate between drops</th><td>{{ s.rate.min_rate_dpm|default_if_none:"–" }} / {{ s.rate.max_rate_dpm|default_if_none:"–" }} drops/min</td></tr>
+    <tr><th>Mean interval</th><td>{{ s.rate.mean_interval_s|default_if_none:"–" }} s (variation {{ s.rate.interval_cv|default_if_none:"–" }})</td></tr>
+    {% endif %}
+    <tr><th>Drop factor (user-entered)</th><td>{{ s.infusion.drop_factor|default_if_none:"not provided" }}</td></tr>
+    <tr><th>Estimated infusion rate</th><td>{% if s.infusion.estimated_ml_per_hour != None %}{{ s.infusion.estimated_ml_per_hour }} mL/hour{% else %}not estimated{% endif %}</td></tr>
+    <tr><th>Chamber liquid height (relative)</th><td>{% if s.liquid.measurable %}median {{ s.liquid.median }} (range {{ s.liquid.min }}–{{ s.liquid.max }}). Image measure only, not bag volume{% else %}not measurable{% endif %}</td></tr>
+    <tr><th>Target / tolerance</th><td>{{ session.target_drops_per_minute|default_if_none:"none" }} drops/min ± {{ session.tolerance_percent }}%</td></tr>
+    <tr><th>Human count</th><td>{{ session.human_count|default_if_none:"not recorded" }}{% if abs_error != None %} · absolute count error {{ abs_error }}{% endif %}</td></tr>
+  </table>
+
+  <h2>Alerts for review</h2>
+  {% if alerts %}
+  <table class="table">
+    <thead><tr><th>Type</th><th>Time</th><th>Message</th><th>Ack.</th></tr></thead>
+    {% for a in alerts %}<tr><td>{{ a.alert_type }}</td><td>{{ a.start_seconds|floatformat:2 }}–{{ a.end_seconds|floatformat:2 }} s</td><td>{{ a.message }}</td><td>{{ a.acknowledged|yesno:"yes,no" }}</td></tr>{% endfor %}
+  </table>
+  {% else %}<p class="muted">None.</p>{% endif %}
+
+  <h2>Drop events</h2>
+  {% if events %}
+  <table class="table compact">
+    <thead><tr><th>#</th><th>Time (s)</th><th>Frame</th><th>Track</th></tr></thead>
+    {% for e in events %}<tr><td>{{ e.event_number }}</td><td>{{ e.event_timestamp|floatformat:3 }}</td><td>{{ e.frame }}</td><td>{{ e.track_id }}</td></tr>{% endfor %}
+  </table>
+  {% else %}<p class="muted">No confirmed drop events.</p>{% endif %}
+
+  <h2>Method and limits</h2>
+  <p class="small">Detection: YOLO26s-seg (custom, 4 classes) with ByteTrack. Counting: one count per track, triggered by sustained downward motion relative to the chamber.
+    Counter settings: {{ s.counter_diagnostics.config }}. {{ s.counter_diagnostics.rejected_reassociation_jumps }} re-association jumps rejected.
+    All values are video-derived estimates for review by qualified staff. This is not a medical device.</p>
+</article>
+{% endblock %}
