@@ -1,39 +1,35 @@
 from django.db import models
 
+STATUS = [
+    ("uploaded", "Uploaded"),
+    ("processing", "Processing"),
+    ("completed", "Completed"),
+    ("failed", "Failed"),
+]
+
 
 class MonitoringSession(models.Model):
-    class Status(models.TextChoices):
-        UPLOADED = "uploaded"
-        PROCESSING = "processing"
-        COMPLETED = "completed"
-        FAILED = "failed"
-
     session_name = models.CharField(max_length=120, blank=True)
     uploaded_video = models.FileField(upload_to="uploads/%Y%m%d/")
     original_filename = models.CharField(max_length=255, blank=True)
-    annotated_video = models.CharField(max_length=500, blank=True)  # path relative to MEDIA_ROOT
+    annotated_video = models.CharField(max_length=500, blank=True)
     drop_factor = models.FloatField(null=True, blank=True)
     target_drops_per_minute = models.FloatField(null=True, blank=True)
     tolerance_percent = models.FloatField(default=10.0)
     no_flow_seconds = models.FloatField(default=5.0)
-
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.UPLOADED)
+    status = models.CharField(max_length=20, choices=STATUS, default="uploaded")
     progress = models.FloatField(default=0.0)
     stage = models.CharField(max_length=40, blank=True)
     error = models.TextField(blank=True)
-
     fps = models.FloatField(null=True, blank=True)
     frame_count = models.IntegerField(null=True, blank=True)
     duration_s = models.FloatField(null=True, blank=True)
     width = models.IntegerField(null=True, blank=True)
     height = models.IntegerField(null=True, blank=True)
-
-    summary = models.JSONField(default=dict, blank=True)   # analysis without per-frame data
-
+    summary = models.JSONField(default=dict, blank=True)
     human_count = models.IntegerField(null=True, blank=True)
     human_tap_times = models.JSONField(default=list, blank=True)
     human_playback_rate = models.FloatField(null=True, blank=True)
-
     created_at = models.DateTimeField(auto_now_add=True)
     completed_at = models.DateTimeField(null=True, blank=True)
 
@@ -45,7 +41,6 @@ class MonitoringSession(models.Model):
 
 
 class Measurement(models.Model):
-    """Time series sample (every 0.25 s of video)."""
     session = models.ForeignKey(MonitoringSession, on_delete=models.CASCADE, related_name="measurements")
     timestamp_seconds = models.FloatField()
     total_drops = models.IntegerField()
@@ -59,15 +54,6 @@ class Measurement(models.Model):
         ordering = ["timestamp_seconds"]
 
 
-class DropEvent(models.Model):
-    session = models.ForeignKey(MonitoringSession, on_delete=models.CASCADE, related_name="drop_events")
-    event_number = models.IntegerField()
-    event_timestamp = models.FloatField()
-    frame = models.IntegerField()
-    track_id = models.IntegerField()
-
-    class Meta:
-        ordering = ["event_timestamp"]
 
 
 class Alert(models.Model):
