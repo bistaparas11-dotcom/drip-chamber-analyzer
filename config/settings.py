@@ -1,27 +1,15 @@
-"""Django settings for DripSense (IV drip-chamber CV analyser).
-
-Secrets and machine-specific paths come from environment variables (see .env.example).
-"""
-
 import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-
-def _load_dotenv(path: Path) -> None:
-    """Minimal .env loader (KEY=VALUE lines) so no extra dependency is needed."""
-    if not path.exists():
-        return
-    for line in path.read_text(encoding="utf-8").splitlines():
+env_file = BASE_DIR / ".env"
+if env_file.exists():
+    for line in env_file.read_text(encoding="utf-8").splitlines():
         line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-
-
-_load_dotenv(BASE_DIR / ".env")
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key-change-me")
 DEBUG = os.environ.get("DJANGO_DEBUG", "1") == "1"
@@ -74,8 +62,6 @@ DATABASES = {
     }
 }
 
-AUTH_PASSWORD_VALIDATORS = []
-
 LANGUAGE_CODE = "en-gb"
 TIME_ZONE = "Europe/London"
 USE_I18N = True
@@ -88,18 +74,11 @@ MEDIA_ROOT = BASE_DIR / "media"
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# Uploads
 MAX_UPLOAD_MB = int(os.environ.get("DRIP_MAX_UPLOAD_MB", "200"))
 DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"}
 
-# AI model
-DRIP_MODEL_PATH = Path(
-    os.environ.get(
-        "DRIP_MODEL_PATH",
-        BASE_DIR / "yolo-model" / "Dropmodel-2" / "weights" / "Droplets1best.pt",
-    )
-)
-DRIP_TRACKER_CONFIG = BASE_DIR / "monitoring" / "services" / "bytetrack_drip.yaml"
+DRIP_MODEL_PATH = Path(os.environ.get(
+    "DRIP_MODEL_PATH", BASE_DIR / "yolo-model" / "Dropmodel-2" / "weights" / "Droplets1best.pt"))
 DRIP_DETECTION_CONF = float(os.environ.get("DRIP_DETECTION_CONF", "0.20"))
