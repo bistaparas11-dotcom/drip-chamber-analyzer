@@ -1,98 +1,161 @@
-// Upload page: drag-and-drop, validation, XHR upload with progress, redirect to dashboard.
-(function () {
-  "use strict";
-  const ALLOWED = [".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"];
-  const MAX_MB = 200;
+var allowed = [".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"];
+var maxMb = 200;
+var file = null;
 
-  const form = document.getElementById("upload-form");
-  const zone = document.getElementById("dropzone");
-  const input = document.getElementById("file-input");
-  const idle = zone.querySelector(".dz-idle");
-  const chosen = zone.querySelector(".dz-file");
-  const nameEl = document.getElementById("file-name");
-  const sizeEl = document.getElementById("file-size");
-  const removeBtn = document.getElementById("file-remove");
-  const submitBtn = document.getElementById("submit-btn");
-  const errorEl = document.getElementById("form-error");
-  const progress = document.getElementById("upload-progress");
-  const dfSelect = document.getElementById("drop-factor-select");
-  const dfCustom = document.getElementById("drop-factor-custom");
-  let file = null;
+var form = document.getElementById("upload-form");
+var zone = document.getElementById("dropzone");
+var input = document.getElementById("file-input");
+var idleBox = document.querySelector(".dz-idle");
+var fileBox = document.querySelector(".dz-file");
+var submitBtn = document.getElementById("submit-btn");
+var errorText = document.getElementById("form-error");
+var progressBox = document.getElementById("upload-progress");
+var bar = progressBox.querySelector(".bar");
+var label = progressBox.querySelector(".progress-label");
+var factorSelect = document.getElementById("drop-factor-select");
+var factorCustom = document.getElementById("drop-factor-custom");
 
-  const csrf = () => document.querySelector("[name=csrfmiddlewaretoken]").value;
-  const fmtSize = (b) => (b > 1048576 ? (b / 1048576).toFixed(1) + " MB" : (b / 1024).toFixed(0) + " KB");
-
-  function showError(msg) {
-    errorEl.textContent = msg;
-    errorEl.hidden = !msg;
+function getSize(bytes) {
+  if (bytes > 1048576) {
+    return (bytes / 1048576).toFixed(1) + " MB";
   }
+  return (bytes / 1024).toFixed(0) + " KB";
+}
 
-  function setFile(f) {
-    showError("");
-    if (!f) {
-      file = null;
-      input.value = "";
-      idle.hidden = false;
-      chosen.hidden = true;
-      submitBtn.disabled = true;
-      return;
-    }
-    const ext = f.name.slice(f.name.lastIndexOf(".")).toLowerCase();
-    if (!ALLOWED.includes(ext)) return showError(`"${f.name}" is not a supported video (${ALLOWED.join(", ")}).`);
-    if (f.size > MAX_MB * 1048576) return showError(`File is ${fmtSize(f.size)}, which is over the ${MAX_MB} MB limit.`);
-    file = f;
-    nameEl.textContent = f.name;
-    sizeEl.textContent = fmtSize(f.size);
-    idle.hidden = true;
-    chosen.hidden = false;
-    submitBtn.disabled = false;
-  }
+function showError(message) {
+  errorText.textContent = message;
+  errorText.hidden = !message;
+}
 
-  zone.addEventListener("click", (e) => { if (!e.target.closest("button")) input.click(); });
-  zone.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } });
-  input.addEventListener("change", () => setFile(input.files[0]));
-  removeBtn.addEventListener("click", (e) => { e.stopPropagation(); setFile(null); });
-  ["dragenter", "dragover"].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add("over"); }));
-  ["dragleave", "drop"].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.remove("over"); }));
-  zone.addEventListener("drop", (e) => { if (e.dataTransfer.files.length) setFile(e.dataTransfer.files[0]); });
-
-  dfSelect.addEventListener("change", () => { dfCustom.hidden = dfSelect.value !== "custom"; });
-
-  form.addEventListener("submit", (e) => {
-    e.preventDefault();
-    if (!file) return showError("Choose a video first.");
-    const data = new FormData();
-    data.append("video", file);
-    ["session_name", "target_dpm", "tolerance_pct", "no_flow_s"].forEach((n) => data.append(n, form.elements[n].value));
-    const df = dfSelect.value === "custom" ? dfCustom.value : dfSelect.value;
-    data.append("drop_factor", df);
-
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/sessions/");
-    xhr.setRequestHeader("X-CSRFToken", csrf());
-    progress.hidden = false;
+function setFile(f) {
+  showError("");
+  if (!f) {
+    file = null;
+    input.value = "";
+    idleBox.hidden = false;
+    fileBox.hidden = true;
     submitBtn.disabled = true;
-    const bar = progress.querySelector(".bar");
-    const label = progress.querySelector(".progress-label");
-    xhr.upload.onprogress = (ev) => {
-      if (!ev.lengthComputable) return;
-      const p = Math.round((ev.loaded / ev.total) * 100);
-      bar.style.width = p + "%";
-      label.textContent = `Uploading ${p}%`;
-    };
-    xhr.onload = () => {
-      let body = {};
-      try { body = JSON.parse(xhr.responseText); } catch (_) { /* not JSON */ }
-      if (xhr.status === 201) {
-        label.textContent = "Uploaded. Starting analysis…";
-        window.location.href = `/sessions/${body.id}/`;
-      } else {
-        progress.hidden = true;
-        submitBtn.disabled = false;
-        showError(body.error || `Upload failed (HTTP ${xhr.status}).`);
-      }
-    };
-    xhr.onerror = () => { progress.hidden = true; submitBtn.disabled = false; showError("Network error during upload."); };
-    xhr.send(data);
-  });
-})();
+    return;
+  }
+  var ext = f.name.slice(f.name.lastIndexOf(".")).toLowerCase();
+  if (!allowed.includes(ext)) {
+    showError('"' + f.name + '" is not a supported video (' + allowed.join(", ") + ").");
+    return;
+  }
+  if (f.size > maxMb * 1048576) {
+    showError("File is " + getSize(f.size) + ", which is over the " + maxMb + " MB limit.");
+    return;
+  }
+  file = f;
+  document.getElementById("file-name").textContent = f.name;
+  document.getElementById("file-size").textContent = getSize(f.size);
+  idleBox.hidden = true;
+  fileBox.hidden = false;
+  submitBtn.disabled = false;
+}
+
+function onDrag(e) {
+  e.preventDefault();
+  zone.classList.add("over");
+}
+
+function offDrag(e) {
+  e.preventDefault();
+  zone.classList.remove("over");
+}
+
+zone.addEventListener("click", function (e) {
+  if (!e.target.closest("button")) {
+    input.click();
+  }
+});
+
+zone.addEventListener("keydown", function (e) {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    input.click();
+  }
+});
+
+zone.addEventListener("dragenter", onDrag);
+zone.addEventListener("dragover", onDrag);
+zone.addEventListener("dragleave", offDrag);
+zone.addEventListener("drop", function (e) {
+  offDrag(e);
+  if (e.dataTransfer.files.length) {
+    setFile(e.dataTransfer.files[0]);
+  }
+});
+
+input.addEventListener("change", function () {
+  setFile(input.files[0]);
+});
+
+document.getElementById("file-remove").addEventListener("click", function (e) {
+  e.stopPropagation();
+  setFile(null);
+});
+
+factorSelect.addEventListener("change", function () {
+  factorCustom.hidden = factorSelect.value !== "custom";
+});
+
+function showFail(message) {
+  progressBox.hidden = true;
+  submitBtn.disabled = false;
+  showError(message);
+}
+
+form.addEventListener("submit", function (e) {
+  e.preventDefault();
+  if (!file) {
+    showError("Choose a video first.");
+    return;
+  }
+
+  var data = new FormData();
+  data.append("video", file);
+  data.append("session_name", form.elements["session_name"].value);
+  data.append("target_dpm", form.elements["target_dpm"].value);
+  data.append("tolerance_pct", form.elements["tolerance_pct"].value);
+  data.append("no_flow_s", form.elements["no_flow_s"].value);
+  if (factorSelect.value === "custom") {
+    data.append("drop_factor", factorCustom.value);
+  } else {
+    data.append("drop_factor", factorSelect.value);
+  }
+
+  var request = new XMLHttpRequest();
+  request.open("POST", "/api/sessions/");
+  request.setRequestHeader("X-CSRFToken", document.querySelector("[name=csrfmiddlewaretoken]").value);
+  progressBox.hidden = false;
+  submitBtn.disabled = true;
+
+  request.upload.onprogress = function (event) {
+    if (!event.lengthComputable) return;
+    var percent = Math.round((event.loaded / event.total) * 100);
+    bar.style.width = percent + "%";
+    label.textContent = "Uploading " + percent + "%";
+  };
+
+  request.onload = function () {
+    var body = {};
+    try {
+      body = JSON.parse(request.responseText);
+    } catch (err) {
+      console.log(err);
+    }
+    if (request.status === 201) {
+      label.textContent = "Uploaded. Starting analysis…";
+      window.location.href = "/sessions/" + body.id + "/";
+    } else {
+      showFail(body.error || "Upload failed (HTTP " + request.status + ").");
+    }
+  };
+
+  request.onerror = function () {
+    showFail("Network error during upload.");
+  };
+
+  request.send(data);
+});

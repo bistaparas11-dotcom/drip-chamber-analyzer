@@ -1,378 +1,482 @@
-// Dashboard: polling, results, synced sonification, rhythm strip, tap-to-count, alerts.
-(function () {
-  "use strict";
-  const app = document.getElementById("app");
-  const id = app.dataset.session;
-  const $ = (sel) => document.querySelector(sel);
-  const csrf = () => document.querySelector("[name=csrfmiddlewaretoken]").value;
-  const fmt = (v, d = 0) => (v == null || Number.isNaN(v) ? "–" : Number(v).toFixed(d));
-  const VIS_GOOD = 0.6;
+var sessionId = document.getElementById("app").dataset.session;
 
-  let data = null;          // results payload
-  let events = [];          // AI drop timestamps (s)
-  let visibility = [];      // per-frame visibility score
-  let fps = 30;
-  let duration = 1;
-  let medianInterval = null;
-  let nextEvent = 0;        // index of the next AI event to sonify
-  let lastT = 0;
-  let taps = [];
-  let tapping = false;
+var data = null;
+var drops = [];
+var visibility = [];
+var fps = 30;
+var duration = 1;
+var medianGap = null;
+var nextDrop = 0;
+var lastTime = 0;
+var taps = [];
+var tapping = false;
+var lastProgress = -1;
+var lastProgressTime = Date.now();
+var audio = null;
+var soundBefore = true;
+var lastChartTime = 0;
 
-  let lastProgress = -1, lastProgressAt = Date.now();
-  // Processing / polling -------------------------------------------------------------------
-  async function poll() {
-    const r = await fetch(`/api/sessions/${id}/progress/`);
-    const p = await r.json();
-    setStatus(p.status);
-    if (p.status === "completed") return loadResults();
-    $("#processing").hidden = false;
-    const pct = Math.round((p.progress || 0) * 100);
-    $("#processing .bar").style.width = pct + "%";
-    $("#processing .progress-label").textContent = `${pct}% · ${p.stage || "queued"}`;
-    if (p.status === "failed") {
-      $("#failed-msg").hidden = false;
-      $("#failed-msg").textContent = "Processing failed: " + (p.error || "unknown error");
-      $("#reprocess-btn").hidden = false;
-      return;
-    }
-    if (p.status === "uploaded") { $("#reprocess-btn").hidden = false; $("#reprocess-btn").textContent = "Start analysis"; }
-    // If progress hasn't moved for 60 s (e.g. the server restarted mid-job), offer a restart.
-    if (p.progress !== lastProgress) { lastProgress = p.progress; lastProgressAt = Date.now(); }
-    else if (Date.now() - lastProgressAt > 60000) {
-      $("#reprocess-btn").hidden = false; $("#reprocess-btn").textContent = "Progress stalled: restart analysis";
-    }
-    setTimeout(poll, 1000);
+function $(selector) {
+  return document.querySelector(selector);
+}
+
+function getToken() {
+  return $("[name=csrfmiddlewaretoken]").value;
+}
+
+function fixNumber(value, digits) {
+  if (value == null || Number.isNaN(value)) return "–";
+  return Number(value).toFixed(digits || 0);
+}
+
+function getUrl(path) {
+  return "/api/sessions/" + sessionId + "/" + path;
+}
+
+async function checkStatus() {
+  var response = await fetch(getUrl("progress/"));
+  var p = await response.json();
+
+  $("#status-pill").textContent = p.status;
+  $("#status-pill").className = "pill pill-" + p.status;
+  if (p.status === "completed") {
+    getData();
+    return;
   }
 
-  function setStatus(s) {
-    const pill = $("#status-pill");
-    pill.textContent = s;
-    pill.className = "pill pill-" + s;
+  $("#processing").hidden = false;
+  var percent = Math.round((p.progress || 0) * 100);
+  $("#processing .bar").style.width = percent + "%";
+  $("#processing .progress-label").textContent = percent + "% · " + (p.stage || "queued");
+
+  var button = $("#reprocess-btn");
+  if (p.status === "failed") {
+    $("#failed-msg").hidden = false;
+    $("#failed-msg").textContent = "Processing failed: " + (p.error || "unknown error");
+    button.hidden = false;
+    return;
+  }
+  if (p.status === "uploaded") {
+    button.hidden = false;
+    button.textContent = "Start analysis";
+  }
+  if (p.progress !== lastProgress) {
+    lastProgress = p.progress;
+    lastProgressTime = Date.now();
+  } else if (Date.now() - lastProgressTime > 60000) {
+    button.hidden = false;
+    button.textContent = "Progress stalled: restart analysis";
+  }
+  setTimeout(checkStatus, 1000);
+}
+
+async function tryAgain() {
+  $("#failed-msg").hidden = true;
+  $("#reprocess-btn").hidden = true;
+  await fetch(getUrl("process/"), { method: "POST", headers: { "X-CSRFToken": getToken() } });
+  checkStatus();
+}
+
+async function getData() {
+  var response = await fetch(getUrl("results/"));
+  data = await response.json();
+  var s = data.summary;
+  drops = (s.events || []).map(function (e) { return e.timestamp_seconds; });
+  visibility = s.per_frame_visibility || [];
+  fps = s.video.fps;
+  duration = data.session.video.duration_s || s.video.duration_s;
+  medianGap = s.rate.median_interval_s;
+  taps = data.session.human.tap_times || [];
+
+  $("#processing").hidden = true;
+  $("#results").hidden = false;
+  showResult(s.flow);
+  showNumbers(s);
+  showAlerts();
+  showCompare();
+  drawCharts(null);
+  setVideo();
+
+  $("#dl-events").href = getUrl("csv/events/");
+  $("#dl-meas").href = getUrl("csv/measurements/");
+  $("#dl-alerts").href = getUrl("csv/alerts/");
+  $("#dl-report").href = "/sessions/" + sessionId + "/report/";
+}
+
+function showResult(flow) {
+  var box = $("#observation");
+  box.className = "observation-banner obs-" + flow.observation;
+  box.querySelector(".obs-label").textContent = flow.label;
+  var text = "";
+  if (flow.bounds) {
+    text = "Configured range " + flow.bounds[0] + "–" + flow.bounds[1] + " drops/min.";
+  }
+  if (flow.observation === "insufficient_visibility") {
+    text = "The chamber was clearly visible in only " + (flow.visible_fraction * 100).toFixed(0) +
+      "% of frames, so the AI gives no measurement rather than a guess.";
+  }
+  box.querySelector(".obs-sub").textContent = text;
+}
+
+function showNumbers(s) {
+  var hidden = s.flow.observation === "insufficient_visibility";
+
+  $("#s-total").textContent = hidden ? "?" : s.rate.total_drops;
+  $("#s-rate").textContent = hidden ? "?" : fixNumber(s.flow.rate_dpm);
+  if (hidden) {
+    $("#s-rate-sub").textContent = "abstained: low visibility";
+  } else {
+    $("#s-rate-sub").textContent = "drops/min (median interval) · count/time " + fixNumber(s.rate.count_rate_dpm);
   }
 
-  $("#reprocess-btn").addEventListener("click", async () => {
-    $("#failed-msg").hidden = true;
-    $("#reprocess-btn").hidden = true;
-    await fetch(`/api/sessions/${id}/process/`, { method: "POST", headers: { "X-CSRFToken": csrf() } });
-    poll();
+  var ml = s.infusion.estimated_ml_per_hour;
+  $("#s-ml").textContent = ml == null ? "–" : fixNumber(ml);
+  if (s.infusion.drop_factor) {
+    $("#s-ml-sub").textContent = "mL/hour at " + s.infusion.drop_factor + " drops/mL";
+  } else {
+    $("#s-ml-sub").textContent = "mL/hour: enter a drop factor to estimate";
+  }
+
+  $("#s-interval").textContent = hidden ? "?" : fixNumber(s.rate.mean_interval_s, 3);
+  if (s.rate.interval_cv != null) {
+    $("#s-interval-sub").textContent = "seconds (mean) · variation " + (s.rate.interval_cv * 100).toFixed(0) + "%";
+  } else {
+    $("#s-interval-sub").textContent = "seconds (mean)";
+  }
+
+  $("#s-liquid").textContent = s.liquid.measurable ? (s.liquid.median * 100).toFixed(0) + "%" : "not measurable";
+  $("#s-vis").textContent = (s.visibility.visible_fraction * 100).toFixed(0) + "%";
+  $("#s-vis-sub").textContent = "frames with chamber clearly seen · mean conf " + fixNumber(s.visibility.mean_score, 2);
+}
+
+function makeButton(text, onClick) {
+  var button = document.createElement("button");
+  button.className = "btn btn-ghost btn-sm";
+  button.textContent = text;
+  button.onclick = onClick;
+  return button;
+}
+
+async function showAlerts() {
+  var response = await fetch(getUrl("alerts/"));
+  var alerts = (await response.json()).alerts;
+  var list = $("#alerts");
+  list.innerHTML = "";
+  if (!alerts.length) {
+    list.innerHTML = '<li class="muted">No alerts raised for this clip.</li>';
+    return;
+  }
+
+  alerts.forEach(function (a) {
+    var item = document.createElement("li");
+    item.className = "alert alert-" + a.alert_type + (a.acknowledged ? " ack" : "");
+    item.innerHTML = "<div><strong>" + a.alert_type.replace(/_/g, " ") + "</strong> " +
+      '<span class="muted">' + a.start_s.toFixed(1) + "–" + a.end_s.toFixed(1) + " s</span></div><p></p>";
+    item.querySelector("p").textContent = a.message;
+
+    var row = item.querySelector("div");
+    row.appendChild(makeButton("Show", function () {
+      $("#video").currentTime = a.start_s;
+      syncVideo();
+    }));
+    if (!a.acknowledged) {
+      row.appendChild(makeButton("Acknowledge", async function () {
+        await fetch(getUrl("alerts/" + a.id + "/ack/"), { method: "POST", headers: { "X-CSRFToken": getToken() } });
+        showAlerts();
+      }));
+    }
+    list.appendChild(item);
+  });
+}
+
+function getBadParts() {
+  var parts = [];
+  var start = null;
+  visibility.concat([1]).forEach(function (v, i) {
+    if (v < 0.6 && start == null) start = i;
+    if (v >= 0.6 && start != null) {
+      parts.push([start / fps, i / fps]);
+      start = null;
+    }
+  });
+  return parts;
+}
+
+function drawCharts(playhead) {
+  var s = data.summary;
+  var m = data.measurements;
+  var shade = getBadParts();
+
+  drawLineGraph($("#chart-rate"), {
+    xMax: duration,
+    playhead: playhead,
+    band: s.flow.bounds,
+    shade: shade,
+    series: [{ points: m.map(function (p) { return [p.timestamp_seconds, p.drops_per_minute]; }), color: colors.accent }],
+    empty: "No trustworthy rate: too few drops or low visibility"
   });
 
-  // Results ---------------------------------------------------------------------------------
-  async function loadResults() {
-    const r = await fetch(`/api/sessions/${id}/results/`);
-    data = await r.json();
-    const s = data.summary;
-    events = (s.events || []).map((e) => e.timestamp_seconds);
-    visibility = s.per_frame_visibility || [];
-    fps = s.video.fps;
-    duration = data.session.video.duration_s || s.video.duration_s;
-    medianInterval = s.rate.median_interval_s;
-    taps = data.session.human.tap_times || [];
-
-    $("#processing").hidden = true;
-    $("#results").hidden = false;
-    renderObservation(s.flow);
-    renderStats(s);
-    renderAlerts();
-    renderEval();
-    renderCharts(null);
-    setupVideo();
-    const base = `/api/sessions/${id}`;
-    $("#dl-events").href = `${base}/csv/events/`;
-    $("#dl-meas").href = `${base}/csv/measurements/`;
-    $("#dl-alerts").href = `${base}/csv/alerts/`;
-    $("#dl-report").href = `/sessions/${id}/report/`;
-    const d = s.counter_diagnostics;
-    $("#diag").textContent = `Counter: min descent ${d.config.min_descent} of chamber height within ${d.config.window_s}s, ` +
-      `≥${d.config.min_down_steps} downward steps; ${d.rejected_reassociation_jumps} tracker re-association jumps rejected, ` +
-      `${d.merged_duplicates} duplicate detections merged.`;
-  }
-
-  function renderObservation(flow) {
-    const el = $("#observation");
-    el.className = "observation-banner obs-" + flow.observation;
-    el.querySelector(".obs-label").textContent = flow.label;
-    let sub = "";
-    if (flow.bounds) sub = `Configured range ${flow.bounds[0]}–${flow.bounds[1]} drops/min.`;
-    if (flow.observation === "insufficient_visibility")
-      sub = `The chamber was clearly visible in only ${(flow.visible_fraction * 100).toFixed(0)}% of frames, so the AI gives no measurement rather than a guess.`;
-    el.querySelector(".obs-sub").textContent = sub;
-  }
-
-  function renderStats(s) {
-    const gated = s.flow.observation === "insufficient_visibility";
-    $("#s-total").textContent = gated ? "?" : s.rate.total_drops;
-    $("#s-rate").textContent = gated ? "?" : fmt(s.flow.rate_dpm, 0);
-    $("#s-rate-sub").textContent = gated ? "abstained: low visibility" :
-      `drops/min (median interval) · count/time ${fmt(s.rate.count_rate_dpm, 0)}`;
-    const ml = s.infusion.estimated_ml_per_hour;
-    $("#s-ml").textContent = ml == null ? "–" : fmt(ml, 0);
-    $("#s-ml-sub").textContent = s.infusion.drop_factor ? `mL/hour at ${s.infusion.drop_factor} drops/mL` :
-      "mL/hour: enter a drop factor to estimate";
-    $("#s-interval").textContent = gated ? "?" : fmt(s.rate.mean_interval_s, 3);
-    $("#s-interval-sub").textContent = s.rate.interval_cv != null ? `seconds (mean) · variation ${(s.rate.interval_cv * 100).toFixed(0)}%` : "seconds (mean)";
-    $("#s-liquid").textContent = s.liquid.measurable ? (s.liquid.median * 100).toFixed(0) + "%" : "not measurable";
-    $("#s-vis").textContent = (s.visibility.visible_fraction * 100).toFixed(0) + "%";
-    $("#s-vis-sub").textContent = `frames with chamber clearly seen · mean conf ${fmt(s.visibility.mean_score, 2)}`;
-  }
-
-  async function renderAlerts() {
-    const r = await fetch(`/api/sessions/${id}/alerts/`);
-    const { alerts } = await r.json();
-    const ul = $("#alerts");
-    ul.innerHTML = "";
-    if (!alerts.length) {
-      ul.innerHTML = '<li class="muted">No alerts raised for this clip.</li>';
-      return;
-    }
-    alerts.forEach((a) => {
-      const li = document.createElement("li");
-      li.className = "alert alert-" + a.alert_type + (a.acknowledged ? " ack" : "");
-      li.innerHTML = `<div><strong>${a.alert_type.replace(/_/g, " ")}</strong>
-        <span class="muted">${a.start_s.toFixed(1)}–${a.end_s.toFixed(1)} s</span></div>
-        <p></p>`;
-      li.querySelector("p").textContent = a.message;
-      const jump = document.createElement("button");
-      jump.className = "btn btn-ghost btn-sm"; jump.textContent = "Show";
-      jump.onclick = () => { const v = $("#video"); v.currentTime = a.start_s; resync(); };
-      li.querySelector("div").appendChild(jump);
-      if (!a.acknowledged) {
-        const ack = document.createElement("button");
-        ack.className = "btn btn-ghost btn-sm"; ack.textContent = "Acknowledge";
-        ack.onclick = async () => {
-          await fetch(`/api/sessions/${id}/alerts/${a.id}/ack/`, { method: "POST", headers: { "X-CSRFToken": csrf() } });
-          renderAlerts();
-        };
-        li.querySelector("div").appendChild(ack);
-      }
-      ul.appendChild(li);
-    });
-  }
-
-  // Charts ----------------------------------------------------------------------------------
-  function poorRuns() {
-    const runs = []; let start = null;
-    visibility.concat([1]).forEach((v, i) => {
-      if (v < VIS_GOOD && start == null) start = i;
-      if (v >= VIS_GOOD && start != null) { runs.push([start / fps, i / fps]); start = null; }
-    });
-    return runs;
-  }
-
-  function renderCharts(playhead) {
-    const s = data.summary;
-    const m = data.measurements;
-    const bounds = s.flow.bounds;
-    const shade = poorRuns();
-    DripCharts.line($("#chart-rate"), {
-      xMax: duration, playhead, band: bounds, shade,
-      series: [{ points: m.map((p) => [p.timestamp_seconds, p.drops_per_minute]), color: DripCharts.colors.accent }],
-      empty: "No trustworthy rate: too few drops or low visibility",
-    });
-    const iv = s.rate.intervals_s || [];
-    DripCharts.bars($("#chart-intervals"), { values: iv, at: events.slice(1), xMax: duration, median: medianInterval });
-    DripCharts.line($("#chart-liquid"), {
-      xMax: duration, playhead, yMin: 0, yMax: 1, shade,
-      series: [
-        { points: m.map((p) => [p.timestamp_seconds, p.relative_liquid_height]), color: DripCharts.colors.accent2 },
-        { points: m.map((p) => [p.timestamp_seconds, p.visibility_score]), color: "rgba(58,166,91,0.7)", width: 1 },
-      ],
-    });
-    drawRhythm(playhead);
-  }
-
-  function drawRhythm(playhead) {
-    DripCharts.rhythm($("#rhythm"), { duration, events, taps, visibility, playhead, matched: matchTaps() });
-  }
-
-  // Sonification ----------------------------------------------------------------------------
-  let audio = null;
-  // Browsers only allow audio after a user gesture, so create/resume the context inside click handlers.
-  function unlockAudio() {
-    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-    if (audio.state === "suspended") audio.resume();
-  }
-  function plink(intervalBefore) {
-    if (!$("#sound-toggle").checked || !audio) return;
-    // Pitch encodes regularity: a drop exactly on the median interval plays A5.
-    // A shorter gap (faster) is higher, a longer gap (slower) is lower, at 12 semitones per doubling.
-    let semis = 0;
-    if (intervalBefore && medianInterval) semis = Math.max(-12, Math.min(12, -12 * Math.log2(intervalBefore / medianInterval)));
-    const freq = 880 * Math.pow(2, semis / 12);
-    const t0 = audio.currentTime;
-    const osc = audio.createOscillator();
-    const gain = audio.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(freq * 1.5, t0);
-    osc.frequency.exponentialRampToValueAtTime(freq, t0 + 0.03);
-    gain.gain.setValueAtTime(0.0001, t0);
-    gain.gain.exponentialRampToValueAtTime(0.35, t0 + 0.005);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.35);
-    osc.connect(gain).connect(audio.destination);
-    osc.start(t0);
-    osc.stop(t0 + 0.4);
-  }
-
-  function pulse() {
-    const p = $("#pulse");
-    p.classList.remove("on");
-    void p.offsetWidth;
-    p.classList.add("on");
-  }
-
-  // Video sync (requestAnimationFrame: timeupdate is too coarse for ~0.27 s drop intervals) ---
-  function setupVideo() {
-    const v = $("#video");
-    v.src = data.session.video.annotated_url || data.session.video.original_url;
-    $("#source-select").onchange = (e) => {
-      const t = v.currentTime;
-      v.src = e.target.value === "annotated" ? data.session.video.annotated_url : data.session.video.original_url;
-      v.currentTime = t;
-    };
-    $("#play-btn").onclick = () => {
-      unlockAudio();
-      if (v.paused) { v.play(); } else { v.pause(); }
-    };
-    v.onplay = () => { $("#play-btn").textContent = "Pause"; };
-    v.onpause = () => { $("#play-btn").textContent = "Play"; };
-    v.onseeked = resync;
-    v.onended = () => { if (tapping) finishTapping(); };
-    $("#speed").onchange = (e) => { v.playbackRate = parseFloat(e.target.value); };
-    requestAnimationFrame(tick);
-  }
-
-  function resync() {
-    const t = $("#video").currentTime;
-    nextEvent = events.findIndex((e) => e > t);
-    if (nextEvent < 0) nextEvent = events.length;
-    lastT = t;
-    updateLive(t);
-  }
-
-  function updateLive(t) {
-    const done = events.filter((e) => e <= t).length;
-    $("#s-live").textContent = `live: ${done} at ${t.toFixed(2)} s`;
-    const fi = Math.min(visibility.length - 1, Math.floor(t * fps));
-    $("#fog").hidden = !(fi >= 0 && visibility[fi] < VIS_GOOD);
-    drawRhythm(t);
-  }
-
-  let lastChart = 0;
-  function tick(now) {
-    const v = $("#video");
-    const t = v.currentTime;
-    if (t < lastT - 0.05) resync();          // looped or jumped back
-    while (nextEvent < events.length && events[nextEvent] <= t) {
-      if (!tapping) {
-        plink(nextEvent > 0 ? events[nextEvent] - events[nextEvent - 1] : null);
-        pulse();
-      }
-      nextEvent++;
-    }
-    lastT = t;
-    if (!v.paused) {
-      updateLive(t);
-      if (now - lastChart > 250) { renderCharts(t); lastChart = now; }
-    }
-    requestAnimationFrame(tick);
-  }
-
-  // Tap-to-count (human ground truth) -------------------------------------------------------
-  let soundBeforeTapping = true;
-  function startTapping() {
-    const v = $("#video");
-    unlockAudio();
-    soundBeforeTapping = $("#sound-toggle").checked;
-    taps = [];
-    tapping = true;
-    $("#tap-count").textContent = "0";
-    $("#tap-btn").disabled = false;
-    $("#tap-start").hidden = true;
-    $("#tap-cancel").hidden = false;
-    $("#sound-toggle").checked = false;   // don't let the AI's sound bias the human
-    v.playbackRate = parseFloat($("#tap-speed").value);
-    v.currentTime = 0;
-    v.loop = false;
-    resync();
-    v.play();
-    $("#tap-btn").focus();
-  }
-
-  function tap() {
-    if (!tapping) return;
-    taps.push(+$("#video").currentTime.toFixed(3));
-    $("#tap-count").textContent = taps.length;
-    drawRhythm($("#video").currentTime);
-  }
-
-  async function finishTapping() {
-    tapping = false;
-    $("#tap-btn").disabled = true;
-    $("#tap-start").hidden = false;
-    $("#tap-cancel").hidden = true;
-    $("#tap-start").textContent = "Count again";
-    $("#sound-toggle").checked = soundBeforeTapping;
-    const v = $("#video");
-    const r = await fetch(`/api/sessions/${id}/human-count/`, {
-      method: "POST", headers: { "X-CSRFToken": csrf(), "Content-Type": "application/json" },
-      body: JSON.stringify({ tap_times: taps, playback_rate: v.playbackRate }),
-    });
-    const human = await r.json();
-    data.session.human = human;
-    v.playbackRate = parseFloat($("#speed").value);
-    renderEval();
-    drawRhythm(v.currentTime);
-  }
-
-  function cancelTapping() {
-    tapping = false;
-    taps = data.session.human.tap_times || [];
-    $("#tap-btn").disabled = true;
-    $("#tap-start").hidden = false;
-    $("#tap-cancel").hidden = true;
-    $("#sound-toggle").checked = soundBeforeTapping;
-    $("#video").pause();
-    drawRhythm($("#video").currentTime);
-  }
-
-  $("#tap-start").addEventListener("click", startTapping);
-  $("#tap-btn").addEventListener("click", tap);
-  $("#tap-cancel").addEventListener("click", cancelTapping);
-  document.addEventListener("keydown", (e) => {
-    if (tapping && (e.code === "Space" || e.key === " ")) { e.preventDefault(); tap(); }
+  drawBarGraph($("#chart-intervals"), {
+    values: s.rate.intervals_s || [],
+    at: drops.slice(1),
+    xMax: duration,
+    median: medianGap
   });
 
-  /** Greedy one-to-one matching of human taps to AI events within a tolerance window. */
-  function matchTaps() {
-    if (!taps.length || !events.length) return null;
-    const tol = medianInterval ? Math.min(0.25, 0.45 * medianInterval) : 0.2;
-    const ai = new Set(), human = new Set();
-    const pairs = [];
-    events.forEach((e, i) => pairs.push(...taps.map((t, j) => [Math.abs(t - e), i, j])));
-    pairs.sort((a, b) => a[0] - b[0]);
-    pairs.forEach(([d, i, j]) => { if (d <= tol && !ai.has(i) && !human.has(j)) { ai.add(i); human.add(j); } });
-    return { ai, human, tol };
+  drawLineGraph($("#chart-liquid"), {
+    xMax: duration,
+    playhead: playhead,
+    yMin: 0,
+    yMax: 1,
+    shade: shade,
+    series: [
+      { points: m.map(function (p) { return [p.timestamp_seconds, p.relative_liquid_height]; }), color: colors.accent2 },
+      { points: m.map(function (p) { return [p.timestamp_seconds, p.visibility_score]; }), color: "rgba(58,166,91,0.7)", width: 1 }
+    ]
+  });
+
+  drawRhythm(playhead);
+}
+
+function drawRhythm(playhead) {
+  drawDots($("#rhythm"), {
+    duration: duration,
+    events: drops,
+    taps: taps,
+    visibility: visibility,
+    playhead: playhead,
+    matched: compareTaps()
+  });
+}
+
+function startSound() {
+  if (!audio) {
+    audio = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  if (audio.state === "suspended") audio.resume();
+}
+
+function playSound(gap) {
+  if (!$("#sound-toggle").checked || !audio) return;
+  var notes = 0;
+  if (gap && medianGap) {
+    notes = Math.max(-12, Math.min(12, -12 * Math.log2(gap / medianGap)));
+  }
+  var pitch = 880 * Math.pow(2, notes / 12);
+  var now = audio.currentTime;
+  var tone = audio.createOscillator();
+  var volume = audio.createGain();
+  tone.type = "sine";
+  tone.frequency.setValueAtTime(pitch * 1.5, now);
+  tone.frequency.exponentialRampToValueAtTime(pitch, now + 0.03);
+  volume.gain.setValueAtTime(0.0001, now);
+  volume.gain.exponentialRampToValueAtTime(0.35, now + 0.005);
+  volume.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
+  tone.connect(volume).connect(audio.destination);
+  tone.start(now);
+  tone.stop(now + 0.4);
+}
+
+function blinkDot() {
+  var dot = $("#pulse");
+  dot.classList.remove("on");
+  void dot.offsetWidth;
+  dot.classList.add("on");
+}
+
+function setVideo() {
+  var video = $("#video");
+  video.src = data.session.video.annotated_url || data.session.video.original_url;
+
+  $("#source-select").onchange = function (e) {
+    var time = video.currentTime;
+    if (e.target.value === "annotated") {
+      video.src = data.session.video.annotated_url;
+    } else {
+      video.src = data.session.video.original_url;
+    }
+    video.currentTime = time;
+  };
+
+  $("#play-btn").onclick = function () {
+    startSound();
+    if (video.paused) {
+      video.play();
+    } else {
+      video.pause();
+    }
+  };
+  video.onplay = function () { $("#play-btn").textContent = "Pause"; };
+  video.onpause = function () { $("#play-btn").textContent = "Play"; };
+  video.onseeked = syncVideo;
+  video.onended = function () {
+    if (tapping) stopCount();
+  };
+  $("#speed").onchange = function (e) {
+    video.playbackRate = parseFloat(e.target.value);
+  };
+  requestAnimationFrame(keepChecking);
+}
+
+function syncVideo() {
+  var time = $("#video").currentTime;
+  nextDrop = drops.findIndex(function (d) { return d > time; });
+  if (nextDrop < 0) nextDrop = drops.length;
+  lastTime = time;
+  updateCount(time);
+}
+
+function updateCount(time) {
+  var count = drops.filter(function (d) { return d <= time; }).length;
+  $("#s-live").textContent = "live: " + count + " at " + time.toFixed(2) + " s";
+  var frame = Math.min(visibility.length - 1, Math.floor(time * fps));
+  $("#fog").hidden = !(frame >= 0 && visibility[frame] < 0.6);
+  drawRhythm(time);
+}
+
+function keepChecking(now) {
+  var video = $("#video");
+  var time = video.currentTime;
+  if (time < lastTime - 0.05) syncVideo();
+  while (nextDrop < drops.length && drops[nextDrop] <= time) {
+    if (!tapping) {
+      playSound(nextDrop > 0 ? drops[nextDrop] - drops[nextDrop - 1] : null);
+      blinkDot();
+    }
+    nextDrop++;
+  }
+  lastTime = time;
+  if (!video.paused) {
+    updateCount(time);
+    if (now - lastChartTime > 250) {
+      drawCharts(time);
+      lastChartTime = now;
+    }
+  }
+  requestAnimationFrame(keepChecking);
+}
+
+function changeButtons(active) {
+  $("#tap-btn").disabled = !active;
+  $("#tap-start").hidden = active;
+  $("#tap-cancel").hidden = !active;
+}
+
+function startCount() {
+  var video = $("#video");
+  startSound();
+  soundBefore = $("#sound-toggle").checked;
+  taps = [];
+  tapping = true;
+  $("#tap-count").textContent = "0";
+  changeButtons(true);
+  $("#sound-toggle").checked = false;
+  video.playbackRate = parseFloat($("#tap-speed").value);
+  video.currentTime = 0;
+  video.loop = false;
+  syncVideo();
+  video.play();
+  $("#tap-btn").focus();
+}
+
+function addTap() {
+  if (!tapping) return;
+  taps.push(+$("#video").currentTime.toFixed(3));
+  $("#tap-count").textContent = taps.length;
+  drawRhythm($("#video").currentTime);
+}
+
+async function stopCount() {
+  tapping = false;
+  changeButtons(false);
+  $("#tap-start").textContent = "Count again";
+  $("#sound-toggle").checked = soundBefore;
+  var video = $("#video");
+  var response = await fetch(getUrl("human-count/"), {
+    method: "POST",
+    headers: { "X-CSRFToken": getToken(), "Content-Type": "application/json" },
+    body: JSON.stringify({ tap_times: taps, playback_rate: video.playbackRate })
+  });
+  data.session.human = await response.json();
+  video.playbackRate = parseFloat($("#speed").value);
+  showCompare();
+  drawRhythm(video.currentTime);
+}
+
+function cancelCount() {
+  tapping = false;
+  taps = data.session.human.tap_times || [];
+  changeButtons(false);
+  $("#sound-toggle").checked = soundBefore;
+  $("#video").pause();
+  drawRhythm($("#video").currentTime);
+}
+
+function compareTaps() {
+  if (!taps.length || !drops.length) return null;
+  var limit = medianGap ? Math.min(0.25, 0.45 * medianGap) : 0.2;
+  var pairs = [];
+  drops.forEach(function (d, i) {
+    taps.forEach(function (t, j) {
+      pairs.push([Math.abs(t - d), i, j]);
+    });
+  });
+  pairs.sort(function (a, b) { return a[0] - b[0]; });
+
+  var ai = new Set();
+  var human = new Set();
+  pairs.forEach(function (pair) {
+    var diff = pair[0], i = pair[1], j = pair[2];
+    if (diff <= limit && !ai.has(i) && !human.has(j)) {
+      ai.add(i);
+      human.add(j);
+    }
+  });
+  return { ai: ai, human: human, tol: limit };
+}
+
+function showCompare() {
+  var human = data.session.human;
+  var box = $("#eval");
+  var aiCount = data.summary.rate.total_drops;
+  if (data.summary.flow.observation === "insufficient_visibility") aiCount = null;
+
+  if (human.count == null) {
+    box.className = "eval muted";
+    box.textContent = 'No human count yet. Use "Count it yourself".';
+    return;
   }
 
-  function renderEval() {
-    const h = data.session.human;
-    const el = $("#eval");
-    const aiCount = data.summary.flow.observation === "insufficient_visibility" ? null : data.summary.rate.total_drops;
-    if (h.count == null) { el.className = "eval muted"; el.textContent = 'No human count yet. Use "Count it yourself".'; return; }
-    const m = matchTaps();
-    const matched = m ? m.ai.size : 0;
-    const err = aiCount == null ? null : aiCount - h.count;
-    el.className = "eval";
-    el.innerHTML = `
-      <div class="eval-row"><span>AI count</span><strong>${aiCount == null ? "abstained" : aiCount}</strong></div>
-      <div class="eval-row"><span>Your count</span><strong>${h.count}</strong> <span class="muted small">at ${h.playback_rate}× speed</span></div>
-      <div class="eval-row"><span>Count error (AI − you)</span><strong>${err == null ? "–" : (err > 0 ? "+" : "") + err}</strong></div>
-      <div class="eval-row"><span>Matched in time</span><strong>${matched}</strong> <span class="muted small">±${m ? m.tol.toFixed(2) : "–"} s</span></div>
-      <div class="eval-row"><span>AI-only / you-only</span><strong>${events.length - matched} / ${h.count - matched}</strong></div>
-      <p class="muted small">Orange marks on the rhythm strip are unmatched. Look at those moments in the video to see who was right.</p>`;
-  }
+  var match = compareTaps();
+  var matched = match ? match.ai.size : 0;
+  var diff = aiCount == null ? null : aiCount - human.count;
+  var diffText = "–";
+  if (diff != null) diffText = (diff > 0 ? "+" : "") + diff;
 
-  window.addEventListener("resize", () => data && renderCharts($("#video").currentTime));
-  poll();
-})();
+  box.className = "eval";
+  box.innerHTML =
+    '<div class="eval-row"><span>AI count</span><strong>' + (aiCount == null ? "abstained" : aiCount) + "</strong></div>" +
+    '<div class="eval-row"><span>Your count</span><strong>' + human.count + '</strong> <span class="muted small">at ' + human.playback_rate + "× speed</span></div>" +
+    '<div class="eval-row"><span>Count error (AI − you)</span><strong>' + diffText + "</strong></div>" +
+    '<div class="eval-row"><span>Matched in time</span><strong>' + matched + '</strong> <span class="muted small">±' + (match ? match.tol.toFixed(2) : "–") + " s</span></div>" +
+    '<div class="eval-row"><span>AI-only / you-only</span><strong>' + (drops.length - matched) + " / " + (human.count - matched) + "</strong></div>" +
+    '<p class="muted small">Orange marks on the rhythm strip are unmatched. Look at those moments in the video to see who was right.</p>';
+}
+
+$("#reprocess-btn").addEventListener("click", tryAgain);
+$("#tap-start").addEventListener("click", startCount);
+$("#tap-btn").addEventListener("click", addTap);
+$("#tap-cancel").addEventListener("click", cancelCount);
+
+document.addEventListener("keydown", function (e) {
+  if (tapping && (e.code === "Space" || e.key === " ")) {
+    e.preventDefault();
+    addTap();
+  }
+});
+
+window.addEventListener("resize", function () {
+  if (data) drawCharts($("#video").currentTime);
+});
+
+checkStatus();
