@@ -54,6 +54,15 @@ class Measurement(models.Model):
         ordering = ["timestamp_seconds"]
 
 
+class DropEvent(models.Model):
+    session = models.ForeignKey(MonitoringSession, on_delete=models.CASCADE, related_name="drop_events")
+    event_number = models.IntegerField()
+    event_timestamp = models.FloatField()
+    frame = models.IntegerField()
+    track_id = models.IntegerField()
+
+    class Meta:
+        ordering = ["event_timestamp"]
 
 
 class Alert(models.Model):
